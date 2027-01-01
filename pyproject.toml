@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools >= 61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fantasy_maps_lib"
+version = "1.0.0"
+description = "A library for use with the FantasyMaps project"
+license = {file = "LICENSE"}
+dependencies = [
+  "black",
+  "google-cloud-aiplatform",
+  "google-cloud-firestore",
+  "google-cloud-storage",
+  "jsonlines",
+  "numpy",
+  "pandas",
+  "pillow",
+  "praw",
+  "pytest",
+  "spacy"
+]
+requires-python = ">= 3.8"
+authors = [
+  {name = "Eric Schmidt", email = "eric.schmidt@telpirion.com"}
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+]
+
+[project.optional-dependencies]
+dev = ["ipython"]
+
+[tool.setuptools.packages.find]
+include = ["fantasy_maps*"]

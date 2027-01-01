@@ -11,6 +11,8 @@ Offline object-detection training, inference, ONNX export, and local HTTP servin
 
 ## Usage
 
+For a separate experiment with the v1.0.0 checkpoint, see the [multiscale grid pilot](grid_pilot/README.md). It includes labels for 107 maps in Git history, a fixed split, and a paired spacing benchmark.
+
 ```bash
 # 1. Prepare sharded COCO dataset from local images
 python cli.py prepare --images-dir ../images --shards-dir ./work/shards --manifest ./work/dataset_manifest.json

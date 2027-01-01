@@ -134,5 +134,6 @@ dmypy.json
 # Downloaded sample data
 sample_data/
 map_training_data.jsonl
+offline_trainer/work/
 
 .DS_Store

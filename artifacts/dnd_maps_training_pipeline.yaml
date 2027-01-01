@@ -1,0 +1,1388 @@
+# PIPELINE DEFINITION
+# Name: fantasy-maps-training-and-deployment
+# Description: Exports Firestore labels to JSONL, builds a Vertex AI ImageDataset, trains cloud + edge AutoML models, and deploys the cloud model to an Endpoint.
+# Inputs:
+#    annotation_mode: str [Default: 'cell']
+#    bucket_name: str [Default: 'fantasy-maps']
+#    cloud_budget_milli_node_hours: int [Default: 20000.0]
+#    collection_name: str [Default: 'FantasyMaps']
+#    edge_budget_milli_node_hours: int [Default: 20000.0]
+#    location: str [Default: 'us-central1']
+#    machine_type: str [Default: 'n1-standard-4']
+#    project_id: str
+#    timestamp_str: str [Default: 'latest']
+components:
+  comp-automl-image-training-job:
+    executorLabel: exec-automl-image-training-job
+    inputDefinitions:
+      artifacts:
+        base_model:
+          artifactType:
+            schemaTitle: google.VertexModel
+            schemaVersion: 0.0.1
+          description: Only permitted for Image Classification models. If it is specified,
+            the new model will be trained based on the `base` model. Otherwise, the
+            new model will be trained from scratch. The `base` model must be in the
+            same Project and Location as the new Model to train, and have the same
+            model_type.
+          isOptional: true
+        dataset:
+          artifactType:
+            schemaTitle: google.VertexDataset
+            schemaVersion: 0.0.1
+          description: The dataset within the same Project from which data will be
+            used to train the Model. The Dataset must use schema compatible with Model
+            being trained, and what is compatible should be described in the used
+            TrainingPipeline's [training_task_definition] [google.cloud.aiplatform.v1beta1.TrainingPipeline.training_task_definition].
+            For tabular Datasets, all their data is exported to training, to pick
+            and choose from.
+        incremental_train_base_model:
+          artifactType:
+            schemaTitle: google.VertexModel
+            schemaVersion: 0.0.1
+          description: Optional for both Image Classification and Object detection
+            models, to incrementally train a new model using an existing model as
+            the starting point, with a reduced training time. If not specified, the
+            new model will be trained from scratch. The `base` model must be in the
+            same Project and Location as the new Model to train, and have the same
+            prediction_type and model_type.
+          isOptional: true
+        parent_model:
+          artifactType:
+            schemaTitle: google.VertexModel
+            schemaVersion: 0.0.1
+          description: The resource name or model ID of an existing model. The new
+            model uploaded by this job will be a version of `parent_model`.  Only
+            set this field when training a new version of an existing model.
+          isOptional: true
+      parameters:
+        budget_milli_node_hours:
+          description: 'The train budget of creating this Model, expressed in milli
+            node hours i.e. 1,000 value in this field means 1 node hour. Defaults
+            by `prediction_type`: `classification` - For Cloud models the budget must
+            be: 8,000 - 800,000 milli node hours (inclusive). The default value is
+            192,000 which represents one day in wall time, assuming 8 nodes are used.
+            `object_detection` - For Cloud models the budget must be: 20,000 - 900,000
+            milli node hours (inclusive). The default value is 216,000 which represents
+            one day in wall time, assuming 9 nodes are used. The training cost of
+            the model will not exceed this budget. The final cost will be attempted
+            to be close to the budget, though may end up being (even) noticeably smaller
+            - at the backend''s discretion. This especially may happen when further
+            model training ceases to provide any improvements. If the budget is set
+            to a value known to be insufficient to train a Model for the given training
+            set, the training won''t be attempted and will error.'
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        disable_early_stopping:
+          defaultValue: false
+          description: If true, the entire budget is used. This disables the early
+            stopping feature. By default, the early stopping feature is enabled, which
+            means that training might stop before the entire training budget has been
+            used, if further training does no longer brings significant improvement
+            to the model.
+          isOptional: true
+          parameterType: BOOLEAN
+        display_name:
+          description: The user-defined name of this TrainingPipeline.
+          parameterType: STRING
+        is_default_version:
+          defaultValue: true
+          description: When set to True, the newly uploaded model version will automatically
+            have alias "default" included. Subsequent uses of the model produced by
+            this job without a version specified will use this "default" version.  When
+            set to False, the "default" alias will not be moved. Actions targeting
+            the model version produced by this job will need to specifically reference
+            this version by ID or alias.  New model uploads, i.e. version 1, will
+            always be "default" aliased.
+          isOptional: true
+          parameterType: BOOLEAN
+        labels:
+          defaultValue: {}
+          description: The labels with user-defined metadata to organize TrainingPipelines.
+            Label keys and values can be no longer than 64 characters (Unicode codepoints),
+            can only contain lowercase letters, numeric characters, underscores and
+            dashes. International characters are allowed. See https://goo.gl/xmQnxf
+            for more information and examples of labels.
+          isOptional: true
+          parameterType: STRUCT
+        location:
+          defaultValue: us-central1
+          description: Optional location to retrieve dataset from.
+          isOptional: true
+          parameterType: STRING
+        model_display_name:
+          description: The display name of the managed Vertex AI Model. The name can
+            be up to 128 characters long and can be consist of any UTF-8 characters.
+            If not provided upon creation, the job's display_name is used.
+          isOptional: true
+          parameterType: STRING
+        model_encryption_spec_key_name:
+          description: 'The Cloud KMS resource identifier of the customer managed
+            encryption key used to protect the model. Has the form: `projects/my-project/locations/my-region/keyRings/my-kr/cryptoKeys/my-key`.
+            The key needs to be in the same region as where the compute resource is
+            created. If set, the trained Model will be secured by this key. Overrides
+            encryption_spec_key_name set in aiplatform.init.'
+          isOptional: true
+          parameterType: STRING
+        model_labels:
+          description: The labels with user-defined metadata to organize your Models.
+            Label keys and values can be no longer than 64 characters (Unicode codepoints),
+            can only contain lowercase letters, numeric characters, underscores and
+            dashes. International characters are allowed. See https://goo.gl/xmQnxf
+            for more information and examples of labels.
+          isOptional: true
+          parameterType: STRUCT
+        model_type:
+          defaultValue: CLOUD
+          description: 'One of the following: "CLOUD" - Default for Image Classification.
+            A Model best tailored to be used within Google Cloud, and which cannot
+            be exported. "CLOUD_HIGH_ACCURACY_1" - Default for Image Object Detection.
+            A model best tailored to be used within Google Cloud, and which cannot
+            be exported. Expected to have a higher latency, but should also have a
+            higher prediction quality than other cloud models. "CLOUD_LOW_LATENCY_1"
+            - A model best tailored to be used within Google Cloud, and which cannot
+            be exported. Expected to have a low latency, but may have lower prediction
+            quality than other cloud models. "MOBILE_TF_LOW_LATENCY_1" - A model that,
+            in addition to being available within Google Cloud, can also be exported
+            as TensorFlow or Core ML model and used on a mobile or edge device afterwards.
+            Expected to have low latency, but may have lower prediction quality than
+            other mobile models. "MOBILE_TF_VERSATILE_1" - A model that, in addition
+            to being available within Google Cloud, can also be exported as TensorFlow
+            or Core ML model and used on a mobile or edge device with afterwards.
+            "MOBILE_TF_HIGH_ACCURACY_1" - A model that, in addition to being available
+            within Google Cloud, can also be exported as TensorFlow or Core ML model
+            and used on a mobile or edge device afterwards. Expected to have a higher
+            latency, but should also have a higher prediction quality than other mobile
+            models.'
+          isOptional: true
+          parameterType: STRING
+        model_version_aliases:
+          description: User provided version aliases so that the model version uploaded
+            by this job can be referenced via alias instead of auto-generated version
+            ID. A default version alias will be created for the first version of the
+            model. The format is [a-z][a-zA-Z0-9-]{0,126}[a-z0-9]
+          isOptional: true
+          parameterType: LIST
+        model_version_description:
+          description: The description of the model version being uploaded by this
+            job.
+          isOptional: true
+          parameterType: STRING
+        multi_label:
+          defaultValue: false
+          description: Default is False. If false, a single-label (multi-class) Model
+            will be trained (i.e. assuming that for each image just up to one annotation
+            may be applicable). If true, a multi-label Model will be trained (i.e.
+            assuming that for each image multiple annotations may be applicable).
+            This is only applicable for the "classification" prediction_type and will
+            be ignored otherwise.
+          isOptional: true
+          parameterType: BOOLEAN
+        prediction_type:
+          defaultValue: classification
+          description: 'The type of prediction the Model is to produce, one of: "classification"
+            - Predict one out of multiple target values is picked for each row. "object_detection"
+            - Predict a value based on its relation to other values. This type is
+            available only to columns that contain semantically numeric values, i.e.
+            integers or floating point number, even if stored as e.g. strings.'
+          isOptional: true
+          parameterType: STRING
+        project:
+          description: Project to retrieve dataset from.
+          parameterType: STRING
+        test_filter_split:
+          description: 'A filter on DataItems of the Dataset. DataItems that match
+            this filter are used to test the Model. A filter with same syntax as the
+            one used in DatasetService.ListDataItems may be used. If a single DataItem
+            is matched by more than one of the FilterSplit filters, then it is assigned
+            to the first set that applies to it in the training, validation, test
+            order. This is ignored if Dataset is not provided. Example usage: test_filter_split=
+            "labels.aiplatform.googleapis.com/ml_use=test".'
+          isOptional: true
+          parameterType: STRING
+        test_fraction_split:
+          description: The fraction of the input data that is to be used to evaluate
+            the Model. This is ignored if Dataset is not provided.
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+        training_encryption_spec_key_name:
+          description: 'The Cloud KMS resource identifier of the customer managed
+            encryption key used to protect the training pipeline. Has the form: `projects/my-project/locations/my-region/keyRings/my-kr/cryptoKeys/my-key`.
+            The key needs to be in the same region as where the compute resource is
+            created. If set, this TrainingPipeline will be secured by this key. Note:
+            Model trained by this TrainingPipeline is also secured by this key if
+            `model_to_upload` is not set separately. Overrides encryption_spec_key_name
+            set in aiplatform.init.'
+          isOptional: true
+          parameterType: STRING
+        training_filter_split:
+          description: 'A filter on DataItems of the Dataset. DataItems that match
+            this filter are used to train the Model. A filter with same syntax as
+            the one used in DatasetService.ListDataItems may be used. If a single
+            DataItem is matched by more than one of the FilterSplit filters, then
+            it is assigned to the first set that applies to it in the training, validation,
+            test order. This is ignored if Dataset is not provided. Example usage:
+            training_filter_split="labels.aiplatform.googleapis.com/ml_use=training".'
+          isOptional: true
+          parameterType: STRING
+        training_fraction_split:
+          description: The fraction of the input data that is to be used to train
+            the Model. This is ignored if Dataset is not provided.
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+        validation_filter_split:
+          description: 'A filter on DataItems of the Dataset. DataItems that match
+            this filter are used to validate the Model. A filter with same syntax
+            as the one used in DatasetService.ListDataItems may be used. If a single
+            DataItem is matched by more than one of the FilterSplit filters, then
+            it is assigned to the first set that applies to it in the training, validation,
+            test order. This is ignored if Dataset is not provided. Example usage:
+            validation_filter_split= "labels.aiplatform.googleapis.com/ml_use=validation".'
+          isOptional: true
+          parameterType: STRING
+        validation_fraction_split:
+          description: The fraction of the input data that is to be used to validate
+            the Model. This is ignored if Dataset is not provided.
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      artifacts:
+        model:
+          artifactType:
+            schemaTitle: google.VertexModel
+            schemaVersion: 0.0.1
+          description: The trained Vertex AI Model resource or None if training did
+            not produce a Vertex AI Model.
+      parameters:
+        gcp_resources:
+          description: Serialized gcp_resources proto tracking the batch prediction
+            job. For more details, see https://github.com/kubeflow/pipelines/blob/master/components/google-cloud/google_cloud_pipeline_components/proto/README.md.
+          parameterType: STRING
+  comp-automl-image-training-job-2:
+    executorLabel: exec-automl-image-training-job-2
+    inputDefinitions:
+      artifacts:
+        base_model:
+          artifactType:
+            schemaTitle: google.VertexModel
+            schemaVersion: 0.0.1
+          description: Only permitted for Image Classification models. If it is specified,
+            the new model will be trained based on the `base` model. Otherwise, the
+            new model will be trained from scratch. The `base` model must be in the
+            same Project and Location as the new Model to train, and have the same
+            model_type.
+          isOptional: true
+        dataset:
+          artifactType:
+            schemaTitle: google.VertexDataset
+            schemaVersion: 0.0.1
+          description: The dataset within the same Project from which data will be
+            used to train the Model. The Dataset must use schema compatible with Model
+            being trained, and what is compatible should be described in the used
+            TrainingPipeline's [training_task_definition] [google.cloud.aiplatform.v1beta1.TrainingPipeline.training_task_definition].
+            For tabular Datasets, all their data is exported to training, to pick
+            and choose from.
+        incremental_train_base_model:
+          artifactType:
+            schemaTitle: google.VertexModel
+            schemaVersion: 0.0.1
+          description: Optional for both Image Classification and Object detection
+            models, to incrementally train a new model using an existing model as
+            the starting point, with a reduced training time. If not specified, the
+            new model will be trained from scratch. The `base` model must be in the
+            same Project and Location as the new Model to train, and have the same
+            prediction_type and model_type.
+          isOptional: true
+        parent_model:
+          artifactType:
+            schemaTitle: google.VertexModel
+            schemaVersion: 0.0.1
+          description: The resource name or model ID of an existing model. The new
+            model uploaded by this job will be a version of `parent_model`.  Only
+            set this field when training a new version of an existing model.
+          isOptional: true
+      parameters:
+        budget_milli_node_hours:
+          description: 'The train budget of creating this Model, expressed in milli
+            node hours i.e. 1,000 value in this field means 1 node hour. Defaults
+            by `prediction_type`: `classification` - For Cloud models the budget must
+            be: 8,000 - 800,000 milli node hours (inclusive). The default value is
+            192,000 which represents one day in wall time, assuming 8 nodes are used.
+            `object_detection` - For Cloud models the budget must be: 20,000 - 900,000
+            milli node hours (inclusive). The default value is 216,000 which represents
+            one day in wall time, assuming 9 nodes are used. The training cost of
+            the model will not exceed this budget. The final cost will be attempted
+            to be close to the budget, though may end up being (even) noticeably smaller
+            - at the backend''s discretion. This especially may happen when further
+            model training ceases to provide any improvements. If the budget is set
+            to a value known to be insufficient to train a Model for the given training
+            set, the training won''t be attempted and will error.'
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        disable_early_stopping:
+          defaultValue: false
+          description: If true, the entire budget is used. This disables the early
+            stopping feature. By default, the early stopping feature is enabled, which
+            means that training might stop before the entire training budget has been
+            used, if further training does no longer brings significant improvement
+            to the model.
+          isOptional: true
+          parameterType: BOOLEAN
+        display_name:
+          description: The user-defined name of this TrainingPipeline.
+          parameterType: STRING
+        is_default_version:
+          defaultValue: true
+          description: When set to True, the newly uploaded model version will automatically
+            have alias "default" included. Subsequent uses of the model produced by
+            this job without a version specified will use this "default" version.  When
+            set to False, the "default" alias will not be moved. Actions targeting
+            the model version produced by this job will need to specifically reference
+            this version by ID or alias.  New model uploads, i.e. version 1, will
+            always be "default" aliased.
+          isOptional: true
+          parameterType: BOOLEAN
+        labels:
+          defaultValue: {}
+          description: The labels with user-defined metadata to organize TrainingPipelines.
+            Label keys and values can be no longer than 64 characters (Unicode codepoints),
+            can only contain lowercase letters, numeric characters, underscores and
+            dashes. International characters are allowed. See https://goo.gl/xmQnxf
+            for more information and examples of labels.
+          isOptional: true
+          parameterType: STRUCT
+        location:
+          defaultValue: us-central1
+          description: Optional location to retrieve dataset from.
+          isOptional: true
+          parameterType: STRING
+        model_display_name:
+          description: The display name of the managed Vertex AI Model. The name can
+            be up to 128 characters long and can be consist of any UTF-8 characters.
+            If not provided upon creation, the job's display_name is used.
+          isOptional: true
+          parameterType: STRING
+        model_encryption_spec_key_name:
+          description: 'The Cloud KMS resource identifier of the customer managed
+            encryption key used to protect the model. Has the form: `projects/my-project/locations/my-region/keyRings/my-kr/cryptoKeys/my-key`.
+            The key needs to be in the same region as where the compute resource is
+            created. If set, the trained Model will be secured by this key. Overrides
+            encryption_spec_key_name set in aiplatform.init.'
+          isOptional: true
+          parameterType: STRING
+        model_labels:
+          description: The labels with user-defined metadata to organize your Models.
+            Label keys and values can be no longer than 64 characters (Unicode codepoints),
+            can only contain lowercase letters, numeric characters, underscores and
+            dashes. International characters are allowed. See https://goo.gl/xmQnxf
+            for more information and examples of labels.
+          isOptional: true
+          parameterType: STRUCT
+        model_type:
+          defaultValue: CLOUD
+          description: 'One of the following: "CLOUD" - Default for Image Classification.
+            A Model best tailored to be used within Google Cloud, and which cannot
+            be exported. "CLOUD_HIGH_ACCURACY_1" - Default for Image Object Detection.
+            A model best tailored to be used within Google Cloud, and which cannot
+            be exported. Expected to have a higher latency, but should also have a
+            higher prediction quality than other cloud models. "CLOUD_LOW_LATENCY_1"
+            - A model best tailored to be used within Google Cloud, and which cannot
+            be exported. Expected to have a low latency, but may have lower prediction
+            quality than other cloud models. "MOBILE_TF_LOW_LATENCY_1" - A model that,
+            in addition to being available within Google Cloud, can also be exported
+            as TensorFlow or Core ML model and used on a mobile or edge device afterwards.
+            Expected to have low latency, but may have lower prediction quality than
+            other mobile models. "MOBILE_TF_VERSATILE_1" - A model that, in addition
+            to being available within Google Cloud, can also be exported as TensorFlow
+            or Core ML model and used on a mobile or edge device with afterwards.
+            "MOBILE_TF_HIGH_ACCURACY_1" - A model that, in addition to being available
+            within Google Cloud, can also be exported as TensorFlow or Core ML model
+            and used on a mobile or edge device afterwards. Expected to have a higher
+            latency, but should also have a higher prediction quality than other mobile
+            models.'
+          isOptional: true
+          parameterType: STRING
+        model_version_aliases:
+          description: User provided version aliases so that the model version uploaded
+            by this job can be referenced via alias instead of auto-generated version
+            ID. A default version alias will be created for the first version of the
+            model. The format is [a-z][a-zA-Z0-9-]{0,126}[a-z0-9]
+          isOptional: true
+          parameterType: LIST
+        model_version_description:
+          description: The description of the model version being uploaded by this
+            job.
+          isOptional: true
+          parameterType: STRING
+        multi_label:
+          defaultValue: false
+          description: Default is False. If false, a single-label (multi-class) Model
+            will be trained (i.e. assuming that for each image just up to one annotation
+            may be applicable). If true, a multi-label Model will be trained (i.e.
+            assuming that for each image multiple annotations may be applicable).
+            This is only applicable for the "classification" prediction_type and will
+            be ignored otherwise.
+          isOptional: true
+          parameterType: BOOLEAN
+        prediction_type:
+          defaultValue: classification
+          description: 'The type of prediction the Model is to produce, one of: "classification"
+            - Predict one out of multiple target values is picked for each row. "object_detection"
+            - Predict a value based on its relation to other values. This type is
+            available only to columns that contain semantically numeric values, i.e.
+            integers or floating point number, even if stored as e.g. strings.'
+          isOptional: true
+          parameterType: STRING
+        project:
+          description: Project to retrieve dataset from.
+          parameterType: STRING
+        test_filter_split:
+          description: 'A filter on DataItems of the Dataset. DataItems that match
+            this filter are used to test the Model. A filter with same syntax as the
+            one used in DatasetService.ListDataItems may be used. If a single DataItem
+            is matched by more than one of the FilterSplit filters, then it is assigned
+            to the first set that applies to it in the training, validation, test
+            order. This is ignored if Dataset is not provided. Example usage: test_filter_split=
+            "labels.aiplatform.googleapis.com/ml_use=test".'
+          isOptional: true
+          parameterType: STRING
+        test_fraction_split:
+          description: The fraction of the input data that is to be used to evaluate
+            the Model. This is ignored if Dataset is not provided.
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+        training_encryption_spec_key_name:
+          description: 'The Cloud KMS resource identifier of the customer managed
+            encryption key used to protect the training pipeline. Has the form: `projects/my-project/locations/my-region/keyRings/my-kr/cryptoKeys/my-key`.
+            The key needs to be in the same region as where the compute resource is
+            created. If set, this TrainingPipeline will be secured by this key. Note:
+            Model trained by this TrainingPipeline is also secured by this key if
+            `model_to_upload` is not set separately. Overrides encryption_spec_key_name
+            set in aiplatform.init.'
+          isOptional: true
+          parameterType: STRING
+        training_filter_split:
+          description: 'A filter on DataItems of the Dataset. DataItems that match
+            this filter are used to train the Model. A filter with same syntax as
+            the one used in DatasetService.ListDataItems may be used. If a single
+            DataItem is matched by more than one of the FilterSplit filters, then
+            it is assigned to the first set that applies to it in the training, validation,
+            test order. This is ignored if Dataset is not provided. Example usage:
+            training_filter_split="labels.aiplatform.googleapis.com/ml_use=training".'
+          isOptional: true
+          parameterType: STRING
+        training_fraction_split:
+          description: The fraction of the input data that is to be used to train
+            the Model. This is ignored if Dataset is not provided.
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+        validation_filter_split:
+          description: 'A filter on DataItems of the Dataset. DataItems that match
+            this filter are used to validate the Model. A filter with same syntax
+            as the one used in DatasetService.ListDataItems may be used. If a single
+            DataItem is matched by more than one of the FilterSplit filters, then
+            it is assigned to the first set that applies to it in the training, validation,
+            test order. This is ignored if Dataset is not provided. Example usage:
+            validation_filter_split= "labels.aiplatform.googleapis.com/ml_use=validation".'
+          isOptional: true
+          parameterType: STRING
+        validation_fraction_split:
+          description: The fraction of the input data that is to be used to validate
+            the Model. This is ignored if Dataset is not provided.
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      artifacts:
+        model:
+          artifactType:
+            schemaTitle: google.VertexModel
+            schemaVersion: 0.0.1
+          description: The trained Vertex AI Model resource or None if training did
+            not produce a Vertex AI Model.
+      parameters:
+        gcp_resources:
+          description: Serialized gcp_resources proto tracking the batch prediction
+            job. For more details, see https://github.com/kubeflow/pipelines/blob/master/components/google-cloud/google_cloud_pipeline_components/proto/README.md.
+          parameterType: STRING
+  comp-endpoint-create:
+    executorLabel: exec-endpoint-create
+    inputDefinitions:
+      parameters:
+        description:
+          defaultValue: ''
+          description: The description of the Endpoint.
+          isOptional: true
+          parameterType: STRING
+        display_name:
+          description: The user-defined name of the Endpoint. The name can be up to
+            128 characters long and can be consist of any UTF-8 characters.
+          parameterType: STRING
+        encryption_spec_key_name:
+          defaultValue: ''
+          description: 'Customer-managed encryption key spec for an Endpoint. If set,
+            this Endpoint and all of this Endoint''s sub-resources will be secured
+            by this key. Has the form: `projects/my-project/locations/my-location/keyRings/my-kr/cryptoKeys/my-key`.
+            The key needs to be in the same region as where the compute resource is
+            created.  If set, this Endpoint and all sub-resources of this Endpoint
+            will be secured by this key.'
+          isOptional: true
+          parameterType: STRING
+        labels:
+          defaultValue: {}
+          description: The labels with user-defined metadata to organize your Endpoints.  Label
+            keys and values can be no longer than 64 characters (Unicode codepoints),
+            can only contain lowercase letters, numeric characters, underscores and
+            dashes. International characters are allowed.  See https://goo.gl/xmQnxf
+            for more information and examples of labels.
+          isOptional: true
+          parameterType: STRUCT
+        location:
+          defaultValue: us-central1
+          description: Location to create the Endpoint. If not set, default to us-central1.
+          isOptional: true
+          parameterType: STRING
+        network:
+          defaultValue: ''
+          description: 'The full name of the Google Compute Engine network to which
+            the Endpoint should be peered. Private services access must already be
+            configured for the network. If left unspecified, the Endpoint is not peered
+            with any network. [Format](https://cloud.google.com/compute/docs/reference/rest/v1/networks/insert):
+            `projects/{project}/global/networks/{network}`. Where `{project}` is a
+            project number, as in `''12345''`, and `{network}` is network name.'
+          isOptional: true
+          parameterType: STRING
+        project:
+          defaultValue: '{{$.pipeline_google_cloud_project_id}}'
+          description: Project to create the Endpoint. Defaults to the project in
+            which the PipelineJob is run.
+          isOptional: true
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        endpoint:
+          artifactType:
+            schemaTitle: google.VertexEndpoint
+            schemaVersion: 0.0.1
+          description: Artifact tracking the created Endpoint.
+      parameters:
+        gcp_resources:
+          description: Serialized JSON of `gcp_resources` [proto](https://github.com/kubeflow/pipelines/tree/master/components/google-cloud/google_cloud_pipeline_components/proto)
+            which tracks the create Endpoint's long-running operation.
+          parameterType: STRING
+  comp-export-training-manifest-op:
+    executorLabel: exec-export-training-manifest-op
+    inputDefinitions:
+      parameters:
+        annotation_mode:
+          defaultValue: cell
+          isOptional: true
+          parameterType: STRING
+        bucket_name:
+          parameterType: STRING
+        collection_name:
+          parameterType: STRING
+        max_bboxes_per_image:
+          defaultValue: 500.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        project_id:
+          parameterType: STRING
+        timestamp_str:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-image-dataset-create:
+    executorLabel: exec-image-dataset-create
+    inputDefinitions:
+      parameters:
+        data_item_labels:
+          defaultValue: {}
+          description: Labels that will be applied to newly imported DataItems. If
+            an identical DataItem as one being imported already exists in the Dataset,
+            then these labels will be appended to these of the already existing one,
+            and if labels with identical key is imported before, the old label value
+            will be overwritten. If two DataItems are identical in the same import
+            data operation, the labels will be combined and if key collision happens
+            in this case, one of the values will be picked randomly. Two DataItems
+            are considered identical if their content bytes are identical (e.g. image
+            bytes or pdf bytes). These labels will be overridden by Annotation labels
+            specified inside index file refenced by `import_schema_uri`, e.g. jsonl
+            file.
+          isOptional: true
+          parameterType: STRUCT
+        display_name:
+          description: The user-defined name of the Dataset. The name can be up to
+            128 characters long and can be consist of any UTF-8 characters.
+          parameterType: STRING
+        encryption_spec_key_name:
+          description: 'The Cloud KMS resource identifier of the customer managed
+            encryption key used to protect the Dataset. Has the form: `projects/my-project/locations/my-region/keyRings/my-kr/cryptoKeys/my-key`.
+            The key needs to be in the same region as where the compute resource is
+            created. If set, this Dataset and all sub-resources of this Dataset will
+            be secured by this key. Overrides `encryption_spec_key_name` set in `aiplatform.init`.'
+          isOptional: true
+          parameterType: STRING
+        gcs_source:
+          description: Google Cloud Storage URI(-s) to the input file(s). May contain
+            wildcards. For more information on wildcards, see https://cloud.google.com/storage/docs/gsutil/addlhelp/WildcardNames.
+            For example, `"gs://bucket/file.csv"` or `["gs://bucket/file1.csv", "gs://bucket/file2.csv"]`.
+          isOptional: true
+          parameterType: STRING
+        import_schema_uri:
+          description: Points to a YAML file stored on Google Cloud Storage describing
+            the import format. Validation will be done against the schema. The schema
+            is defined as an [OpenAPI 3.0.2 Schema Object](https://tinyurl.com/y538mdwt).
+          isOptional: true
+          parameterType: STRING
+        labels:
+          defaultValue: {}
+          description: Labels with user-defined metadata to organize your Tensorboards.
+            Label keys and values can be no longer than 64 characters (Unicode codepoints),
+            can only contain lowercase letters, numeric characters, underscores and
+            dashes. International characters are allowed. No more than 64 user labels
+            can be associated with one Tensorboard (System labels are excluded). See
+            https://goo.gl/xmQnxf for more information and examples of labels. System
+            reserved label keys are prefixed with "aiplatform.googleapis.com/" and
+            are immutable.
+          isOptional: true
+          parameterType: STRUCT
+        location:
+          defaultValue: us-central1
+          description: Optional location to retrieve Dataset from.
+          isOptional: true
+          parameterType: STRING
+        project:
+          defaultValue: '{{$.pipeline_google_cloud_project_id}}'
+          description: Project to retrieve Dataset from. Defaults to the project in
+            which the PipelineJob is run.
+          isOptional: true
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        dataset:
+          artifactType:
+            schemaTitle: google.VertexDataset
+            schemaVersion: 0.0.1
+          description: Instantiated representation of the managed image Dataset resource.
+  comp-model-deploy:
+    executorLabel: exec-model-deploy
+    inputDefinitions:
+      artifacts:
+        endpoint:
+          artifactType:
+            schemaTitle: google.VertexEndpoint
+            schemaVersion: 0.0.1
+          description: The Endpoint to be deployed to.
+          isOptional: true
+        model:
+          artifactType:
+            schemaTitle: google.VertexModel
+            schemaVersion: 0.0.1
+          description: The model to be deployed.
+      parameters:
+        automatic_resources_max_replica_count:
+          defaultValue: 0.0
+          description: The maximum number of replicas this DeployedModel may be deployed
+            on when the traffic against it increases. If the requested value is too
+            large, the deployment will error, but if deployment succeeds then the
+            ability to scale the model to that many replicas is guaranteed (barring
+            service outages). If traffic against the DeployedModel increases beyond
+            what its replicas at maximum may handle, a portion of the traffic will
+            be dropped. If this value is not provided, a no upper bound for scaling
+            under heavy traffic will be assume, though Vertex AI may be unable to
+            scale beyond certain replica number.
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        automatic_resources_min_replica_count:
+          defaultValue: 0.0
+          description: The minimum number of replicas this DeployedModel will be always
+            deployed on. If traffic against it increases, it may dynamically be deployed
+            onto more replicas up to `automatic_resources_max_replica_count`, and
+            as traffic decreases, some of these extra replicas may be freed. If the
+            requested value is too large, the deployment will error.  This field is
+            required if `dedicated_resources_machine_type` is not specified.
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        dedicated_resources_accelerator_count:
+          defaultValue: 0.0
+          description: The number of accelerators to attach to a worker replica.
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        dedicated_resources_accelerator_type:
+          defaultValue: ''
+          description: Hardware accelerator type. Must also set accelerator_count
+            if used. See [available options](https://cloud.google.com/vertex-ai/docs/reference/rest/v1/MachineSpec#AcceleratorType).  This
+            field is required if `dedicated_resources_machine_type` is specified.
+          isOptional: true
+          parameterType: STRING
+        dedicated_resources_machine_type:
+          defaultValue: ''
+          description: The specification of a single machine used by the prediction.  This
+            field is required if `automatic_resources_min_replica_count` is not specified.  See
+            [more information](https://cloud.google.com/vertex-ai/docs/reference/rest/v1/projects.locations.endpoints#dedicatedresources).
+          isOptional: true
+          parameterType: STRING
+        dedicated_resources_max_replica_count:
+          defaultValue: 0.0
+          description: The maximum number of replicas this deployed model may the
+            larger value of min_replica_count or 1 will be used. If value provided
+            is smaller than min_replica_count, it will automatically be increased
+            to be min_replica_count. The maximum number of replicas this deployed
+            model may be deployed on when the traffic against it increases. If requested
+            value is too large, the deployment will error, but if deployment succeeds
+            then the ability to scale the model to that many replicas is guaranteed
+            (barring service outages). If traffic against the deployed model increases
+            beyond what its replicas at maximum may handle, a portion of the traffic
+            will be dropped. If this value is not provided, will use `dedicated_resources_min_replica_count`
+            as the default value.
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        dedicated_resources_min_replica_count:
+          defaultValue: 0.0
+          description: The minimum number of machine replicas this DeployedModel will
+            be always deployed on. This value must be greater than or equal to 1.
+            If traffic against the DeployedModel increases, it may dynamically be
+            deployed onto more replicas, and as traffic decreases, some of these extra
+            replicas may be freed.
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        deployed_model_display_name:
+          defaultValue: ''
+          description: The display name of the DeployedModel. If not provided upon
+            creation, the Model's display_name is used.
+          isOptional: true
+          parameterType: STRING
+        disable_container_logging:
+          defaultValue: false
+          description: For custom-trained Models and AutoML Tabular Models, the container
+            of the DeployedModel instances will send stderr and stdout streams to
+            Stackdriver Logging by default. Please note that the logs incur cost,
+            which are subject to Cloud Logging pricing.  User can disable container
+            logging by setting this flag to true.
+          isOptional: true
+          parameterType: BOOLEAN
+        enable_access_logging:
+          defaultValue: false
+          description: These logs are like standard server access logs, containing
+            information like timestamp and latency for each prediction request.  Note
+            that Stackdriver logs may incur a cost, especially if your project receives
+            prediction requests at a high queries per second rate (QPS). Estimate
+            your costs before enabling this option.
+          isOptional: true
+          parameterType: BOOLEAN
+        explanation_metadata:
+          defaultValue: {}
+          description: Metadata describing the Model's input and output for explanation.
+            See [more information](https://cloud.google.com/vertex-ai/docs/reference/rest/v1/ExplanationSpec#explanationmetadata).
+          isOptional: true
+          parameterType: STRUCT
+        explanation_parameters:
+          defaultValue: {}
+          description: Parameters that configure explaining information of the Model's
+            predictions. See [more information](https://cloud.google.com/vertex-ai/docs/reference/rest/v1/ExplanationSpec#explanationmetadata).
+          isOptional: true
+          parameterType: STRUCT
+        service_account:
+          defaultValue: ''
+          description: The service account that the DeployedModel's container runs
+            as. Specify the email address of the service account. If this service
+            account is not specified, the container runs as a service account that
+            doesn't have access to the resource project.  Users deploying the Model
+            must have the `iam.serviceAccounts.actAs` permission on this service account.
+          isOptional: true
+          parameterType: STRING
+        traffic_split:
+          defaultValue: {}
+          description: A map from a DeployedModel's ID to the percentage of this Endpoint's
+            traffic that should be forwarded to that DeployedModel.  If this field
+            is non-empty, then the Endpoint's trafficSplit will be overwritten with
+            it. To refer to the ID of the just being deployed Model, a "0" should
+            be used, and the actual ID of the new DeployedModel will be filled in
+            its place by this method. The traffic percentage values must add up to
+            100.  If this field is empty, then the Endpoint's trafficSplit is not
+            updated.
+          isOptional: true
+          parameterType: STRUCT
+    outputDefinitions:
+      parameters:
+        gcp_resources:
+          description: Serialized JSON of `gcp_resources` [proto](https://github.com/kubeflow/pipelines/tree/master/components/google-cloud/google_cloud_pipeline_components/proto)
+            which tracks the deploy Model's long-running operation.
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-automl-image-training-job:
+      container:
+        args:
+        - --type
+        - AutoMLImageTrainingJob
+        - --project
+        - '{{$.inputs.parameters[''project'']}}'
+        - --location
+        - '{{$.inputs.parameters[''location'']}}'
+        - --display_name
+        - '{{$.inputs.parameters[''display_name'']}}'
+        - --prediction_type
+        - '{{$.inputs.parameters[''prediction_type'']}}'
+        - --multi_label
+        - '{{$.inputs.parameters[''multi_label'']}}'
+        - --model_type
+        - '{{$.inputs.parameters[''model_type'']}}'
+        - --labels
+        - '{{$.inputs.parameters[''labels'']}}'
+        - --dataset
+        - '{{$.inputs.artifacts[''dataset''].metadata[''resourceName'']}}'
+        - --disable_early_stopping
+        - '{{$.inputs.parameters[''disable_early_stopping'']}}'
+        - '{"IfPresent": {"InputName": "training_encryption_spec_key_name", "Then":
+          ["--training_encryption_spec_key_name", "{{$.inputs.parameters[''training_encryption_spec_key_name'']}}"]}}'
+        - '{"IfPresent": {"InputName": "model_encryption_spec_key_name", "Then": ["--model_encryption_spec_key_name",
+          "{{$.inputs.parameters[''model_encryption_spec_key_name'']}}"]}}'
+        - '{"IfPresent": {"InputName": "model_display_name", "Then": ["--model_display_name",
+          "{{$.inputs.parameters[''model_display_name'']}}"]}}'
+        - '{"IfPresent": {"InputName": "training_fraction_split", "Then": ["--training_fraction_split",
+          "{{$.inputs.parameters[''training_fraction_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "validation_fraction_split", "Then": ["--validation_fraction_split",
+          "{{$.inputs.parameters[''validation_fraction_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "test_fraction_split", "Then": ["--test_fraction_split",
+          "{{$.inputs.parameters[''test_fraction_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "budget_milli_node_hours", "Then": ["--budget_milli_node_hours",
+          "{{$.inputs.parameters[''budget_milli_node_hours'']}}"]}}'
+        - '{"IfPresent": {"InputName": "training_filter_split", "Then": ["--training_filter_split",
+          "{{$.inputs.parameters[''training_filter_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "validation_filter_split", "Then": ["--validation_filter_split",
+          "{{$.inputs.parameters[''validation_filter_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "test_filter_split", "Then": ["--test_filter_split",
+          "{{$.inputs.parameters[''test_filter_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "base_model", "Then": ["--base_model", "{{$.inputs.artifacts[''base_model''].metadata[''resourceName'']}}",
+          "--model_labels", "{{$.inputs.artifacts[''base_model''].metadata[''labels'']}}"],
+          "Else": [{"IfPresent": {"InputName": "model_labels", "Then": ["--model_labels",
+          "{{$.inputs.parameters[''model_labels'']}}"]}}]}}'
+        - '{"IfPresent": {"InputName": "incremental_train_base_model", "Then": ["--incremental_train_base_model",
+          "{{$.inputs.artifacts[''incremental_train_base_model''].metadata[''resourceName'']}}"]}}'
+        - '{"IfPresent": {"InputName": "parent_model", "Then": ["--parent_model",
+          "{{$.inputs.artifacts[''parent_model''].metadata[''resourceName'']}}"]}}'
+        - '{"IfPresent": {"InputName": "is_default_version", "Then": ["--is_default_version",
+          "{{$.inputs.parameters[''is_default_version'']}}"]}}'
+        - '{"IfPresent": {"InputName": "model_version_aliases", "Then": ["--model_version_aliases",
+          "{{$.inputs.parameters[''model_version_aliases'']}}"]}}'
+        - '{"IfPresent": {"InputName": "model_version_description", "Then": ["--model_version_description",
+          "{{$.inputs.parameters[''model_version_description'']}}"]}}'
+        - --gcp_resources
+        - '{{$.outputs.parameters[''gcp_resources''].output_file}}'
+        - --executor_input
+        - '{{$}}'
+        - --resource_name_output_artifact_uri
+        - '{{$.outputs.artifacts[''model''].uri}}'
+        command:
+        - python3
+        - -m
+        - google_cloud_pipeline_components.container.v1.automl_training_job.image.launcher
+        image: gcr.io/ml-pipeline/google-cloud-pipeline-components:2.23.1
+    exec-automl-image-training-job-2:
+      container:
+        args:
+        - --type
+        - AutoMLImageTrainingJob
+        - --project
+        - '{{$.inputs.parameters[''project'']}}'
+        - --location
+        - '{{$.inputs.parameters[''location'']}}'
+        - --display_name
+        - '{{$.inputs.parameters[''display_name'']}}'
+        - --prediction_type
+        - '{{$.inputs.parameters[''prediction_type'']}}'
+        - --multi_label
+        - '{{$.inputs.parameters[''multi_label'']}}'
+        - --model_type
+        - '{{$.inputs.parameters[''model_type'']}}'
+        - --labels
+        - '{{$.inputs.parameters[''labels'']}}'
+        - --dataset
+        - '{{$.inputs.artifacts[''dataset''].metadata[''resourceName'']}}'
+        - --disable_early_stopping
+        - '{{$.inputs.parameters[''disable_early_stopping'']}}'
+        - '{"IfPresent": {"InputName": "training_encryption_spec_key_name", "Then":
+          ["--training_encryption_spec_key_name", "{{$.inputs.parameters[''training_encryption_spec_key_name'']}}"]}}'
+        - '{"IfPresent": {"InputName": "model_encryption_spec_key_name", "Then": ["--model_encryption_spec_key_name",
+          "{{$.inputs.parameters[''model_encryption_spec_key_name'']}}"]}}'
+        - '{"IfPresent": {"InputName": "model_display_name", "Then": ["--model_display_name",
+          "{{$.inputs.parameters[''model_display_name'']}}"]}}'
+        - '{"IfPresent": {"InputName": "training_fraction_split", "Then": ["--training_fraction_split",
+          "{{$.inputs.parameters[''training_fraction_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "validation_fraction_split", "Then": ["--validation_fraction_split",
+          "{{$.inputs.parameters[''validation_fraction_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "test_fraction_split", "Then": ["--test_fraction_split",
+          "{{$.inputs.parameters[''test_fraction_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "budget_milli_node_hours", "Then": ["--budget_milli_node_hours",
+          "{{$.inputs.parameters[''budget_milli_node_hours'']}}"]}}'
+        - '{"IfPresent": {"InputName": "training_filter_split", "Then": ["--training_filter_split",
+          "{{$.inputs.parameters[''training_filter_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "validation_filter_split", "Then": ["--validation_filter_split",
+          "{{$.inputs.parameters[''validation_filter_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "test_filter_split", "Then": ["--test_filter_split",
+          "{{$.inputs.parameters[''test_filter_split'']}}"]}}'
+        - '{"IfPresent": {"InputName": "base_model", "Then": ["--base_model", "{{$.inputs.artifacts[''base_model''].metadata[''resourceName'']}}",
+          "--model_labels", "{{$.inputs.artifacts[''base_model''].metadata[''labels'']}}"],
+          "Else": [{"IfPresent": {"InputName": "model_labels", "Then": ["--model_labels",
+          "{{$.inputs.parameters[''model_labels'']}}"]}}]}}'
+        - '{"IfPresent": {"InputName": "incremental_train_base_model", "Then": ["--incremental_train_base_model",
+          "{{$.inputs.artifacts[''incremental_train_base_model''].metadata[''resourceName'']}}"]}}'
+        - '{"IfPresent": {"InputName": "parent_model", "Then": ["--parent_model",
+          "{{$.inputs.artifacts[''parent_model''].metadata[''resourceName'']}}"]}}'
+        - '{"IfPresent": {"InputName": "is_default_version", "Then": ["--is_default_version",
+          "{{$.inputs.parameters[''is_default_version'']}}"]}}'
+        - '{"IfPresent": {"InputName": "model_version_aliases", "Then": ["--model_version_aliases",
+          "{{$.inputs.parameters[''model_version_aliases'']}}"]}}'
+        - '{"IfPresent": {"InputName": "model_version_description", "Then": ["--model_version_description",
+          "{{$.inputs.parameters[''model_version_description'']}}"]}}'
+        - --gcp_resources
+        - '{{$.outputs.parameters[''gcp_resources''].output_file}}'
+        - --executor_input
+        - '{{$}}'
+        - --resource_name_output_artifact_uri
+        - '{{$.outputs.artifacts[''model''].uri}}'
+        command:
+        - python3
+        - -m
+        - google_cloud_pipeline_components.container.v1.automl_training_job.image.launcher
+        image: gcr.io/ml-pipeline/google-cloud-pipeline-components:2.23.1
+    exec-endpoint-create:
+      container:
+        args:
+        - --type
+        - CreateEndpoint
+        - --payload
+        - '{"Concat": ["{", "\"display_name\": \"", "{{$.inputs.parameters[''display_name'']}}",
+          "\"", ", \"description\": \"", "{{$.inputs.parameters[''description'']}}",
+          "\"", ", \"labels\": ", "{{$.inputs.parameters[''labels'']}}", ", \"encryption_spec\":
+          {\"kms_key_name\":\"", "{{$.inputs.parameters[''encryption_spec_key_name'']}}",
+          "\"}", ", \"network\": \"", "{{$.inputs.parameters[''network'']}}", "\"",
+          "}"]}'
+        - --project
+        - '{{$.inputs.parameters[''project'']}}'
+        - --location
+        - '{{$.inputs.parameters[''location'']}}'
+        - --gcp_resources
+        - '{{$.outputs.parameters[''gcp_resources''].output_file}}'
+        - --executor_input
+        - '{{$}}'
+        command:
+        - python3
+        - -u
+        - -m
+        - google_cloud_pipeline_components.container.v1.endpoint.create_endpoint.launcher
+        image: gcr.io/ml-pipeline/google-cloud-pipeline-components:2.23.1
+    exec-export-training-manifest-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - export_training_manifest_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'google-cloud-storage>=2.16.0'\
+          \ 'google-cloud-firestore>=2.16.0'  &&  python3 -m pip install --quiet --no-warn-script-location\
+          \ 'kfp==2.18.3' '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"\
+          3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef export_training_manifest_op(\n    project_id: str,\n    collection_name:\
+          \ str,\n    bucket_name: str,\n    timestamp_str: str,\n    annotation_mode:\
+          \ str = \"cell\",\n    max_bboxes_per_image: int = 500,\n) -> str:\n   \
+          \ \"\"\"Exports usable Firestore map records into a valid Vertex AI JSONL\
+          \ training manifest.\n\n    Fixes legacy bugs:\n    - Uses ``json.dumps``\
+          \ (valid double-quoted JSONL, not Python ``str(dict)``).\n    - Supports\
+          \ both ``cell`` bounding boxes (default) and ``lines`` (``vline``/``hline``).\n\
+          \    - Clamps all normalized coordinates strictly to ``[0.0, 1.0]`` and\
+          \ caps per-image boxes at 500.\n    \"\"\"\n    import json\n    from google.cloud\
+          \ import firestore, storage\n\n    def vtt_to_line_bboxes(vtt: dict) ->\
+          \ list:\n        offset_x = float(vtt.get(\"cellOffsetX\", vtt.get(\"cellsOffsetX\"\
+          , 0)))\n        offset_y = float(vtt.get(\"cellOffsetY\", vtt.get(\"cellsOffsetY\"\
+          , 0)))\n        cell_w = float(vtt.get(\"cellWidth\", 0))\n        cell_h\
+          \ = float(vtt.get(\"cellHeight\", 0))\n        img_w = float(vtt.get(\"\
+          imageWidth\", 0))\n        img_h = float(vtt.get(\"imageHeight\", 0))\n\
+          \        if cell_w <= 0 or cell_h <= 0 or img_w <= 0 or img_h <= 0:\n  \
+          \          return []\n\n        bboxes = []\n        curr_x = offset_x +\
+          \ cell_w\n        while curr_x < img_w - 1:\n            bboxes.append(\n\
+          \                {\n                    \"displayName\": \"vline\",\n  \
+          \                  \"xMin\": max(0.0, (curr_x - 1.0) / img_w),\n       \
+          \             \"xMax\": min(1.0, (curr_x + 1.0) / img_w),\n            \
+          \        \"yMin\": 0.0,\n                    \"yMax\": 1.0,\n          \
+          \      }\n            )\n            curr_x += cell_w\n\n        curr_y\
+          \ = offset_y + cell_h\n        while curr_y < img_h - 1:\n            bboxes.append(\n\
+          \                {\n                    \"displayName\": \"hline\",\n  \
+          \                  \"xMin\": 0.0,\n                    \"xMax\": 1.0,\n\
+          \                    \"yMin\": max(0.0, (curr_y - 1.0) / img_h),\n     \
+          \               \"yMax\": min(1.0, (curr_y + 1.0) / img_h),\n          \
+          \      }\n            )\n            curr_y += cell_h\n\n        return\
+          \ bboxes\n\n    def vtt_to_cell_bboxes(vtt: dict) -> list:\n        offset_x\
+          \ = float(vtt.get(\"cellOffsetX\", vtt.get(\"cellsOffsetX\", 0)))\n    \
+          \    offset_y = float(vtt.get(\"cellOffsetY\", vtt.get(\"cellsOffsetY\"\
+          , 0)))\n        cell_w = float(vtt.get(\"cellWidth\", 0))\n        cell_h\
+          \ = float(vtt.get(\"cellHeight\", 0))\n        img_w = float(vtt.get(\"\
+          imageWidth\", 0))\n        img_h = float(vtt.get(\"imageHeight\", 0))\n\
+          \        if cell_w <= 0 or cell_h <= 0 or img_w <= 0 or img_h <= 0:\n  \
+          \          return []\n\n        cols = int(round((img_w - offset_x) / cell_w))\n\
+          \        rows = int(round((img_h - offset_y) / cell_h))\n        if cols\
+          \ <= 2 or rows <= 2:\n            return []\n\n        bboxes = []\n   \
+          \     for r in range(1, rows - 1):\n            y_min = max(0.0, (offset_y\
+          \ + r * cell_h - 1.0) / img_h)\n            y_max = min(1.0, (offset_y +\
+          \ (r + 1) * cell_h + 1.0) / img_h)\n            for c in range(1, cols -\
+          \ 1):\n                x_min = max(0.0, (offset_x + c * cell_w - 1.0) /\
+          \ img_w)\n                x_max = min(1.0, (offset_x + (c + 1) * cell_w\
+          \ + 1.0) / img_w)\n                if x_max > x_min and y_max > y_min:\n\
+          \                    bboxes.append(\n                        {\n       \
+          \                     \"displayName\": \"cell\",\n                     \
+          \       \"xMin\": x_min,\n                            \"xMax\": x_max,\n\
+          \                            \"yMin\": y_min,\n                        \
+          \    \"yMax\": y_max,\n                        }\n                    )\n\
+          \        return bboxes\n\n    firestore_client = firestore.Client(project=project_id)\n\
+          \    collection_ref = firestore_client.collection(collection_name)\n\n \
+          \   rows_jsonl = []\n    for snap in collection_ref.where(\"is_usable\"\
+          , \"==\", True).stream():\n        doc = snap.to_dict()\n        gcs_uri\
+          \ = doc.get(\"gcs_uri\") or doc.get(\"gcsURI\") or \"\"\n        if not\
+          \ gcs_uri:\n            continue\n\n        if annotation_mode == \"lines\"\
+          :\n            vtt = doc.get(\"vtt\") or doc.get(\"VTT\") or {}\n      \
+          \      annotations = vtt_to_line_bboxes(vtt)\n        else:\n          \
+          \  stored_bboxes = doc.get(\"bboxes\") or doc.get(\"BBoxes\") or []\n  \
+          \          if stored_bboxes:\n                annotations = [\n        \
+          \            {\n                        \"displayName\": b.get(\"displayName\"\
+          , \"cell\"),\n                        \"xMin\": max(0.0, min(1.0, float(b[\"\
+          xMin\"]))),\n                        \"xMax\": max(0.0, min(1.0, float(b[\"\
+          xMax\"]))),\n                        \"yMin\": max(0.0, min(1.0, float(b[\"\
+          yMin\"]))),\n                        \"yMax\": max(0.0, min(1.0, float(b[\"\
+          yMax\"]))),\n                    }\n                    for b in stored_bboxes\n\
+          \                    if float(b[\"xMax\"]) > float(b[\"xMin\"]) and float(b[\"\
+          yMax\"]) > float(b[\"yMin\"])\n                ]\n            else:\n  \
+          \              vtt = doc.get(\"vtt\") or doc.get(\"VTT\") or {}\n      \
+          \          annotations = vtt_to_cell_bboxes(vtt)\n\n        if not annotations\
+          \ or len(annotations) > max_bboxes_per_image:\n            continue\n\n\
+          \        rows_jsonl.append(\n            json.dumps(\n                {\n\
+          \                    \"imageGcsUri\": gcs_uri,\n                    \"boundingBoxAnnotations\"\
+          : annotations,\n                }\n            )\n        )\n\n    if not\
+          \ rows_jsonl:\n        raise ValueError(\n            f\"No usable training\
+          \ records with <= {max_bboxes_per_image} bboxes found in \"\n          \
+          \  f\"Firestore collection {collection_name!r}.\"\n        )\n\n    manifest_blob_path\
+          \ = f\"Manifests/map_training_{annotation_mode}_{timestamp_str}.jsonl\"\n\
+          \    storage_client = storage.Client(project=project_id)\n    bucket = storage_client.bucket(bucket_name)\n\
+          \    bucket.blob(manifest_blob_path).upload_from_string(\n        \"\\n\"\
+          .join(rows_jsonl) + \"\\n\", content_type=\"application/jsonl\"\n    )\n\
+          \    return f\"gs://{bucket_name}/{manifest_blob_path}\"\n\n"
+        image: python:3.11
+    exec-image-dataset-create:
+      container:
+        args:
+        - --method.project
+        - '{{$.inputs.parameters[''project'']}}'
+        - --method.location
+        - '{{$.inputs.parameters[''location'']}}'
+        - --method.display_name
+        - '{{$.inputs.parameters[''display_name'']}}'
+        - --method.data_item_labels
+        - '{{$.inputs.parameters[''data_item_labels'']}}'
+        - '{"IfPresent": {"InputName": "gcs_source", "Then": ["--method.gcs_source",
+          "{{$.inputs.parameters[''gcs_source'']}}"]}}'
+        - '{"IfPresent": {"InputName": "import_schema_uri", "Then": ["--method.import_schema_uri",
+          "{{$.inputs.parameters[''import_schema_uri'']}}"]}}'
+        - --method.labels
+        - '{{$.inputs.parameters[''labels'']}}'
+        - '{"IfPresent": {"InputName": "encryption_spec_key_name", "Then": ["--method.encryption_spec_key_name",
+          "{{$.inputs.parameters[''encryption_spec_key_name'']}}"]}}'
+        - --executor_input
+        - '{{$}}'
+        - --resource_name_output_artifact_uri
+        - '{{$.outputs.artifacts[''dataset''].uri}}'
+        command:
+        - python3
+        - -m
+        - google_cloud_pipeline_components.container.v1.aiplatform.remote_runner
+        - --cls_name
+        - ImageDataset
+        - --method_name
+        - create
+        image: gcr.io/ml-pipeline/google-cloud-pipeline-components:2.23.1
+    exec-model-deploy:
+      container:
+        args:
+        - --type
+        - DeployModel
+        - --payload
+        - '{"Concat": ["{", "\"endpoint\": \"", "{{$.inputs.artifacts[''endpoint''].metadata[''resourceName'']}}",
+          "\"", ", \"traffic_split\": ", "{{$.inputs.parameters[''traffic_split'']}}",
+          ", \"deployed_model\": {", "\"model\": \"", "{{$.inputs.artifacts[''model''].metadata[''resourceName'']}}",
+          "\"", ", \"dedicated_resources\": {", "\"machine_spec\": {", "\"machine_type\":
+          \"", "{{$.inputs.parameters[''dedicated_resources_machine_type'']}}", "\"",
+          ", \"accelerator_type\": \"", "{{$.inputs.parameters[''dedicated_resources_accelerator_type'']}}",
+          "\"", ", \"accelerator_count\": ", "{{$.inputs.parameters[''dedicated_resources_accelerator_count'']}}",
+          "}", ", \"min_replica_count\": ", "{{$.inputs.parameters[''dedicated_resources_min_replica_count'']}}",
+          ", \"max_replica_count\": ", "{{$.inputs.parameters[''dedicated_resources_max_replica_count'']}}",
+          "}", ", \"automatic_resources\": {", "\"min_replica_count\": ", "{{$.inputs.parameters[''automatic_resources_min_replica_count'']}}",
+          ", \"max_replica_count\": ", "{{$.inputs.parameters[''automatic_resources_max_replica_count'']}}",
+          "}", ", \"service_account\": \"", "{{$.inputs.parameters[''service_account'']}}",
+          "\"", ", \"disable_container_logging\": ", "{{$.inputs.parameters[''disable_container_logging'']}}",
+          ", \"enable_access_logging\": ", "{{$.inputs.parameters[''enable_access_logging'']}}",
+          ", \"explanation_spec\": {", "\"parameters\": ", "{{$.inputs.parameters[''explanation_parameters'']}}",
+          ", \"metadata\": ", "{{$.inputs.parameters[''explanation_metadata'']}}",
+          "}", "}", "}"]}'
+        - --project
+        - ''
+        - --location
+        - ''
+        - --gcp_resources
+        - '{{$.outputs.parameters[''gcp_resources''].output_file}}'
+        command:
+        - python3
+        - -u
+        - -m
+        - google_cloud_pipeline_components.container.v1.endpoint.deploy_model.launcher
+        image: gcr.io/ml-pipeline/google-cloud-pipeline-components:2.23.1
+pipelineInfo:
+  description: Exports Firestore labels to JSONL, builds a Vertex AI ImageDataset,
+    trains cloud + edge AutoML models, and deploys the cloud model to an Endpoint.
+  name: fantasy-maps-training-and-deployment
+root:
+  dag:
+    tasks:
+      automl-image-training-job:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-automl-image-training-job
+        dependentTasks:
+        - image-dataset-create
+        inputs:
+          artifacts:
+            dataset:
+              taskOutputArtifact:
+                outputArtifactKey: dataset
+                producerTask: image-dataset-create
+          parameters:
+            budget_milli_node_hours:
+              componentInputParameter: cloud_budget_milli_node_hours
+            display_name:
+              runtimeValue:
+                constant: train-fantasy-maps-online-{{$.inputs.parameters['pipelinechannel--timestamp_str']}}
+            location:
+              componentInputParameter: location
+            model_display_name:
+              runtimeValue:
+                constant: fantasy-maps-online-{{$.inputs.parameters['pipelinechannel--timestamp_str']}}
+            model_type:
+              runtimeValue:
+                constant: CLOUD_HIGH_ACCURACY_1
+            pipelinechannel--timestamp_str:
+              componentInputParameter: timestamp_str
+            prediction_type:
+              runtimeValue:
+                constant: object_detection
+            project:
+              componentInputParameter: project_id
+            test_fraction_split:
+              runtimeValue:
+                constant: 0.1
+            training_fraction_split:
+              runtimeValue:
+                constant: 0.7
+            validation_fraction_split:
+              runtimeValue:
+                constant: 0.2
+        taskInfo:
+          name: automl-image-training-job
+      automl-image-training-job-2:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-automl-image-training-job-2
+        dependentTasks:
+        - image-dataset-create
+        inputs:
+          artifacts:
+            dataset:
+              taskOutputArtifact:
+                outputArtifactKey: dataset
+                producerTask: image-dataset-create
+          parameters:
+            budget_milli_node_hours:
+              componentInputParameter: edge_budget_milli_node_hours
+            display_name:
+              runtimeValue:
+                constant: train-fantasy-maps-edge-{{$.inputs.parameters['pipelinechannel--timestamp_str']}}
+            location:
+              componentInputParameter: location
+            model_display_name:
+              runtimeValue:
+                constant: fantasy-maps-edge-{{$.inputs.parameters['pipelinechannel--timestamp_str']}}
+            model_type:
+              runtimeValue:
+                constant: MOBILE_TF_HIGH_ACCURACY_1
+            pipelinechannel--timestamp_str:
+              componentInputParameter: timestamp_str
+            prediction_type:
+              runtimeValue:
+                constant: object_detection
+            project:
+              componentInputParameter: project_id
+            test_fraction_split:
+              runtimeValue:
+                constant: 0.1
+            training_fraction_split:
+              runtimeValue:
+                constant: 0.7
+            validation_fraction_split:
+              runtimeValue:
+                constant: 0.2
+        taskInfo:
+          name: automl-image-training-job-2
+      endpoint-create:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-endpoint-create
+        inputs:
+          parameters:
+            display_name:
+              runtimeValue:
+                constant: fantasy-maps-endpoint-{{$.inputs.parameters['pipelinechannel--timestamp_str']}}
+            location:
+              componentInputParameter: location
+            pipelinechannel--timestamp_str:
+              componentInputParameter: timestamp_str
+            project:
+              componentInputParameter: project_id
+        taskInfo:
+          name: endpoint-create
+      export-training-manifest-op:
+        cachingOptions: {}
+        componentRef:
+          name: comp-export-training-manifest-op
+        inputs:
+          parameters:
+            annotation_mode:
+              componentInputParameter: annotation_mode
+            bucket_name:
+              componentInputParameter: bucket_name
+            collection_name:
+              componentInputParameter: collection_name
+            project_id:
+              componentInputParameter: project_id
+            timestamp_str:
+              componentInputParameter: timestamp_str
+        taskInfo:
+          name: export-training-manifest-op
+      image-dataset-create:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-image-dataset-create
+        dependentTasks:
+        - export-training-manifest-op
+        inputs:
+          parameters:
+            display_name:
+              runtimeValue:
+                constant: fantasy-maps-{{$.inputs.parameters['pipelinechannel--annotation_mode']}}-{{$.inputs.parameters['pipelinechannel--timestamp_str']}}
+            gcs_source:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: export-training-manifest-op
+            import_schema_uri:
+              runtimeValue:
+                constant: gs://google-cloud-aiplatform/schema/dataset/ioformat/image_bounding_box_io_format_1.0.0.yaml
+            location:
+              componentInputParameter: location
+            pipelinechannel--annotation_mode:
+              componentInputParameter: annotation_mode
+            pipelinechannel--timestamp_str:
+              componentInputParameter: timestamp_str
+            project:
+              componentInputParameter: project_id
+        taskInfo:
+          name: image-dataset-create
+      model-deploy:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-model-deploy
+        dependentTasks:
+        - automl-image-training-job
+        - endpoint-create
+        inputs:
+          artifacts:
+            endpoint:
+              taskOutputArtifact:
+                outputArtifactKey: endpoint
+                producerTask: endpoint-create
+            model:
+              taskOutputArtifact:
+                outputArtifactKey: model
+                producerTask: automl-image-training-job
+          parameters:
+            dedicated_resources_machine_type:
+              componentInputParameter: machine_type
+            dedicated_resources_max_replica_count:
+              runtimeValue:
+                constant: 1.0
+            dedicated_resources_min_replica_count:
+              runtimeValue:
+                constant: 1.0
+            deployed_model_display_name:
+              runtimeValue:
+                constant: fantasy-maps-online-{{$.inputs.parameters['pipelinechannel--timestamp_str']}}
+            pipelinechannel--timestamp_str:
+              componentInputParameter: timestamp_str
+        taskInfo:
+          name: model-deploy
+  inputDefinitions:
+    parameters:
+      annotation_mode:
+        defaultValue: cell
+        isOptional: true
+        parameterType: STRING
+      bucket_name:
+        defaultValue: fantasy-maps
+        isOptional: true
+        parameterType: STRING
+      cloud_budget_milli_node_hours:
+        defaultValue: 20000.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      collection_name:
+        defaultValue: FantasyMaps
+        isOptional: true
+        parameterType: STRING
+      edge_budget_milli_node_hours:
+        defaultValue: 20000.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      location:
+        defaultValue: us-central1
+        isOptional: true
+        parameterType: STRING
+      machine_type:
+        defaultValue: n1-standard-4
+        isOptional: true
+        parameterType: STRING
+      project_id:
+        parameterType: STRING
+      timestamp_str:
+        defaultValue: latest
+        isOptional: true
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.3

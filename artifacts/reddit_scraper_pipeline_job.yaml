@@ -1,0 +1,718 @@
+# PIPELINE DEFINITION
+# Name: fantasy-maps-ingest-pipeline
+# Description: Scrapes battlemaps from Reddit, validates gridlines via batch prediction, stores metadata in Firestore, and shards large maps.
+# Inputs:
+#    collection_name: str [Default: 'FantasyMaps']
+#    gcs_bp_output: str [Default: 'gs://fantasy-maps/BatchPredictionOutput']
+#    gcs_bucket: str [Default: 'fantasy-maps']
+#    gcs_prefix: str [Default: 'ScrapedData']
+#    limit: int [Default: 100.0]
+#    location: str [Default: 'us-central1']
+#    model_resource_name: str [Default: '']
+#    percentage: float [Default: 0.1]
+#    project_id: str
+#    secret_name: str [Default: 'reddit-api-key']
+#    shard_cols: int [Default: 20.0]
+#    shard_rows: int [Default: 20.0]
+#    subreddit_name: str [Default: 'battlemaps']
+#    threshold: float [Default: 0.3]
+components:
+  comp-batch-predict-op:
+    executorLabel: exec-batch-predict-op
+    inputDefinitions:
+      parameters:
+        gcs_input_file:
+          parameterType: STRING
+        gcs_output_dir:
+          parameterType: STRING
+        job_display_name:
+          parameterType: STRING
+        location:
+          parameterType: STRING
+        model_resource_name:
+          parameterType: STRING
+        new_images_count:
+          parameterType: NUMBER_INTEGER
+        project_id:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-ingest-to-firestore-op:
+    executorLabel: exec-ingest-to-firestore-op
+    inputDefinitions:
+      parameters:
+        batch_prediction_uri:
+          parameterType: STRING
+        collection_name:
+          parameterType: STRING
+        csv_input_file:
+          parameterType: STRING
+        gcs_bucket_name:
+          parameterType: STRING
+        percentage:
+          parameterType: NUMBER_DOUBLE
+        project_id:
+          parameterType: STRING
+        threshold:
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      parameters:
+        stored_count:
+          parameterType: NUMBER_INTEGER
+        unusable_count:
+          parameterType: NUMBER_INTEGER
+        usable_count:
+          parameterType: NUMBER_INTEGER
+  comp-scrape-reddit-op:
+    executorLabel: exec-scrape-reddit-op
+    inputDefinitions:
+      parameters:
+        gcs_bucket_name:
+          parameterType: STRING
+        gcs_prefix_name:
+          parameterType: STRING
+        limit:
+          parameterType: NUMBER_INTEGER
+        project_id:
+          parameterType: STRING
+        secret_name:
+          parameterType: STRING
+        subreddit_name:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-shard-large-maps-op:
+    executorLabel: exec-shard-large-maps-op
+    inputDefinitions:
+      parameters:
+        collection_name:
+          parameterType: STRING
+        gcs_bucket_name:
+          parameterType: STRING
+        gcs_prefix_name:
+          parameterType: STRING
+        min_remainder_cells:
+          defaultValue: 4.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        project_id:
+          parameterType: STRING
+        shard_cols:
+          defaultValue: 20.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        shard_rows:
+          defaultValue: 20.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: NUMBER_INTEGER
+  comp-stage-images-op:
+    executorLabel: exec-stage-images-op
+    inputDefinitions:
+      parameters:
+        collection_name:
+          parameterType: STRING
+        csv_input_file:
+          parameterType: STRING
+        gcs_bucket_name:
+          parameterType: STRING
+        gcs_prefix_name:
+          parameterType: STRING
+        project_id:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        batch_predict_file_uri:
+          parameterType: STRING
+        new_images_count:
+          parameterType: NUMBER_INTEGER
+        posts_csv_file:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-batch-predict-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - batch_predict_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'google-cloud-aiplatform>=1.60.0'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.3'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef batch_predict_op(\n    project_id: str,\n    location: str,\n\
+          \    model_resource_name: str,\n    job_display_name: str,\n    gcs_input_file:\
+          \ str,\n    gcs_output_dir: str,\n    new_images_count: int,\n) -> str:\n\
+          \    \"\"\"Runs a Vertex AI batch prediction job to validate gridlines on\
+          \ newly staged maps.\"\"\"\n    from google.cloud import aiplatform\n\n\
+          \    if new_images_count <= 0:\n        return \"\"\n\n    aiplatform.init(project=project_id,\
+          \ location=location)\n    model = aiplatform.Model(model_resource_name)\n\
+          \    job = model.batch_predict(\n        job_display_name=job_display_name,\n\
+          \        gcs_source=gcs_input_file,\n        gcs_destination_prefix=gcs_output_dir,\n\
+          \        sync=True,\n    )\n    job.wait()\n    return job.output_info.gcs_output_directory\n\
+          \n"
+        image: python:3.11
+    exec-ingest-to-firestore-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - ingest_to_firestore_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'Pillow>=10.0.0'\
+          \ 'google-cloud-firestore>=2.16.0' 'google-cloud-storage>=2.16.0' 'pandas>=2.2.0'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.3'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef ingest_to_firestore_op(\n    project_id: str,\n    collection_name:\
+          \ str,\n    gcs_bucket_name: str,\n    csv_input_file: str,\n    batch_prediction_uri:\
+          \ str,\n    threshold: float,\n    percentage: float,\n) -> NamedTuple(\n\
+          \    \"FirestoreOutputs\",\n    [\n        (\"usable_count\", int),\n  \
+          \      (\"unusable_count\", int),\n        (\"stored_count\", int),\n  \
+          \  ],\n):\n    \"\"\"Filters batch prediction results and upserts validated\
+          \ map metadata & bboxes into Firestore.\"\"\"\n    from io import BytesIO\n\
+          \    import json\n    import re\n\n    import pandas as pd\n    from PIL\
+          \ import Image\n    from google.cloud import firestore, storage\n\n    if\
+          \ not batch_prediction_uri:\n        return (0, 0, 0)\n\n    storage_client\
+          \ = storage.Client(project=project_id)\n    bucket = storage_client.bucket(gcs_bucket_name)\n\
+          \    firestore_client = firestore.Client(project=project_id)\n    collection_ref\
+          \ = firestore_client.collection(collection_name)\n\n    bp_prefix = batch_prediction_uri.replace(f\"\
+          gs://{gcs_bucket_name}/\", \"\").lstrip(\"/\")\n    usable_uris = set()\n\
+          \    unusable_uris = set()\n\n    for blob in bucket.list_blobs(prefix=bp_prefix):\n\
+          \        if not blob.name.endswith(\".jsonl\"):\n            continue\n\
+          \        lines = blob.download_as_bytes().decode(\"utf-8\").splitlines()\n\
+          \        for line in lines:\n            if not line.strip():\n        \
+          \        continue\n            try:\n                obj = json.loads(line)\n\
+          \            except json.JSONDecodeError:\n                continue\n  \
+          \          image_uri = obj.get(\"instance\", {}).get(\"content\", \"\")\n\
+          \            confs = sorted(obj.get(\"prediction\", {}).get(\"confidences\"\
+          , []), reverse=True)\n            if not image_uri:\n                continue\n\
+          \            if not confs:\n                unusable_uris.add(image_uri)\n\
+          \                continue\n            idx = min(len(confs) - 1, max(0,\
+          \ int(len(confs) * percentage)))\n            if confs[idx] >= threshold:\n\
+          \                usable_uris.add(image_uri)\n            else:\n       \
+          \         unusable_uris.add(image_uri)\n\n    csv_bytes = bucket.blob(csv_input_file).download_as_bytes()\n\
+          \    if not csv_bytes.strip():\n        return (len(usable_uris), len(unusable_uris),\
+          \ 0)\n    jpg_df = pd.read_csv(BytesIO(csv_bytes))\n\n    stored = 0\n \
+          \   for _, row in jpg_df.iterrows():\n        gcs_uri = str(row.get(\"URI\"\
+          , \"\"))\n        uid = str(row.get(\"UID\", \"\"))\n        filename =\
+          \ str(row.get(\"Filename\", \"\"))\n        if not gcs_uri or not uid or\
+          \ gcs_uri in unusable_uris:\n            continue\n\n        blob_path =\
+          \ gcs_uri.replace(f\"gs://{gcs_bucket_name}/\", \"\").lstrip(\"/\")\n  \
+          \      img_bytes = bucket.blob(blob_path).download_as_bytes()\n        with\
+          \ Image.open(BytesIO(img_bytes)) as img:\n            w, h = img.size\n\n\
+          \        dims_match = re.findall(r\"\\.(\\d+)[xX](\\d+)\\.\", filename)\n\
+          \        if not dims_match:\n            continue\n        cols, rows =\
+          \ int(dims_match[-1][0]), int(dims_match[-1][1])\n        if cols <= 0 or\
+          \ rows <= 0 or w <= 0 or h <= 0:\n            continue\n\n        # Fix\
+          \ swapped RxC vs CxR titles automatically\n        orig_ratio = max((w /\
+          \ cols) / (h / rows), (h / rows) / (w / cols))\n        swap_ratio = max((w\
+          \ / rows) / (h / cols), (h / cols) / (w / rows))\n        if orig_ratio\
+          \ > 1.35 and swap_ratio < 1.2 and swap_ratio < orig_ratio:\n           \
+          \ cols, rows = rows, cols\n\n        exact_cw = w / cols\n        exact_ch\
+          \ = h / rows\n        vtt = {\n            \"cellsOffsetX\": 0,\n      \
+          \      \"cellsOffsetY\": 0,\n            \"cellOffsetX\": 0,\n         \
+          \   \"cellOffsetY\": 0,\n            \"imageWidth\": int(w),\n         \
+          \   \"imageHeight\": int(h),\n            \"cellWidth\": int(round(exact_cw)),\n\
+          \            \"cellHeight\": int(round(exact_ch)),\n        }\n\n      \
+          \  needs_sharding = (cols * rows) > 500\n        bboxes = []\n        if\
+          \ not needs_sharding and cols > 2 and rows > 2:\n            for r in range(1,\
+          \ rows - 1):\n                y_min = max(0.0, (r * exact_ch - 1) / h)\n\
+          \                y_max = min(1.0, ((r + 1) * exact_ch + 1) / h)\n      \
+          \          for c in range(1, cols - 1):\n                    x_min = max(0.0,\
+          \ (c * exact_cw - 1) / w)\n                    x_max = min(1.0, ((c + 1)\
+          \ * exact_cw + 1) / w)\n                    bboxes.append(\n           \
+          \             {\n                            \"xMin\": x_min,\n        \
+          \                    \"xMax\": x_max,\n                            \"yMin\"\
+          : y_min,\n                            \"yMax\": y_max,\n               \
+          \             \"displayName\": \"cell\",\n                        }\n  \
+          \                  )\n\n        doc = {\n            \"uid\": uid,\n   \
+          \         \"rid\": str(row.get(\"ID\", \"\")),\n            \"title\": str(row.get(\"\
+          Title\", \"\")),\n            \"url\": str(row.get(\"URL\", \"\")),\n  \
+          \          \"gcs_uri\": gcs_uri,\n            \"filename\": filename,\n\
+          \            \"width\": int(w),\n            \"height\": int(h),\n     \
+          \       \"columns\": cols,\n            \"rows\": rows,\n            \"\
+          cell_width\": int(round(exact_cw)),\n            \"cell_height\": int(round(exact_ch)),\n\
+          \            \"cell_offset_x\": 0,\n            \"cell_offset_y\": 0,\n\
+          \            \"vtt\": vtt,\n            \"bboxes\": bboxes,\n          \
+          \  \"is_shard\": False,\n            \"parent_uid\": \"\",\n           \
+          \ \"needs_sharding\": needs_sharding,\n            \"is_usable\": gcs_uri\
+          \ in usable_uris,\n            \"source\": \"ScrapedData\",\n        }\n\
+          \        collection_ref.document(uid).set(doc)\n        stored += 1\n\n\
+          \    return (len(usable_uris), len(unusable_uris), stored)\n\n"
+        image: python:3.11
+    exec-scrape-reddit-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - scrape_reddit_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'praw>=7.7.0'\
+          \ 'google-cloud-secret-manager>=2.18.0' 'google-cloud-storage>=2.16.0' 'pandas>=2.2.0'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.3'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef scrape_reddit_op(\n    secret_name: str,\n    subreddit_name:\
+          \ str,\n    gcs_bucket_name: str,\n    gcs_prefix_name: str,\n    project_id:\
+          \ str,\n    limit: int,\n) -> str:\n    \"\"\"Fetches recent battlemap posts\
+          \ with NxM dimensions from Reddit and writes a CSV to GCS.\"\"\"\n    from\
+          \ datetime import datetime, timezone\n    import json\n    import pandas\
+          \ as pd\n    import praw\n    from google.cloud import secretmanager, storage\n\
+          \n    secret_client = secretmanager.SecretManagerServiceClient()\n    secret_resource_name\
+          \ = f\"projects/{project_id}/secrets/{secret_name}/versions/latest\"\n \
+          \   response = secret_client.access_secret_version(request={\"name\": secret_resource_name})\n\
+          \    creds = json.loads(response.payload.data.decode(\"utf-8\"))\n\n   \
+          \ reddit = praw.Reddit(\n        client_id=creds[\"client_id\"],\n     \
+          \   client_secret=creds[\"secret\"],\n        user_agent=creds[\"user_agent\"\
+          ],\n    )\n\n    rows = [\n        {\"Title\": s.title, \"Post\": s.selftext,\
+          \ \"ID\": s.id, \"URL\": s.url}\n        for s in reddit.subreddit(subreddit_name).hot(limit=limit)\n\
+          \    ]\n    df = pd.DataFrame(rows, columns=[\"Title\", \"Post\", \"ID\"\
+          , \"URL\"])\n    if not df.empty:\n        has_image = df[\"URL\"].str.contains(r\"\
+          \\.(?:jpg|jpeg|png)(?:\\?|$)\", case=False, regex=True, na=False)\n    \
+          \    has_dims = df[\"Title\"].str.contains(r\"\\d+[xX]\\d+\", regex=True,\
+          \ na=False)\n        df = df[has_image & has_dims].reset_index(drop=True)\n\
+          \n    timestamp = datetime.now(timezone.utc).strftime(\"%Y%m%d%H%M%S\")\n\
+          \    prefix = gcs_prefix_name.strip(\"/\")\n    csv_blob_path = f\"{prefix}/_reddit-scraped-{subreddit_name}-{timestamp}.csv\"\
+          \n\n    storage_client = storage.Client(project=project_id)\n    bucket\
+          \ = storage_client.bucket(gcs_bucket_name)\n    bucket.blob(csv_blob_path).upload_from_string(df.to_csv(index=False),\
+          \ content_type=\"text/csv\")\n    return csv_blob_path\n\n"
+        image: python:3.11
+    exec-shard-large-maps-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - shard_large_maps_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'Pillow>=10.0.0'\
+          \ 'google-cloud-firestore>=2.16.0' 'google-cloud-storage>=2.16.0'  &&  python3\
+          \ -m pip install --quiet --no-warn-script-location 'kfp==2.18.3' '--no-deps'\
+          \ 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"$0\" \"$@\"\
+          \n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef shard_large_maps_op(\n    project_id: str,\n    collection_name:\
+          \ str,\n    gcs_bucket_name: str,\n    gcs_prefix_name: str,\n    shard_cols:\
+          \ int = 20,\n    shard_rows: int = 20,\n    min_remainder_cells: int = 4,\n\
+          ) -> int:\n    \"\"\"Shards large maps (>500 cells) using exact floating-point\
+          \ grid alignment.\"\"\"\n    import hashlib\n    from io import BytesIO\n\
+          \    import os\n    import re\n\n    from PIL import Image\n    from google.cloud\
+          \ import firestore, storage\n\n    storage_client = storage.Client(project=project_id)\n\
+          \    bucket = storage_client.bucket(gcs_bucket_name)\n    firestore_client\
+          \ = firestore.Client(project=project_id)\n    collection_ref = firestore_client.collection(collection_name)\n\
+          \n    prefix = gcs_prefix_name.strip(\"/\")\n    docs = collection_ref.where(\"\
+          needs_sharding\", \"==\", True).where(\"is_usable\", \"==\", True).stream()\n\
+          \n    shards_created = 0\n    for snap in docs:\n        parent = snap.to_dict()\n\
+          \        parent_uid = snap.id\n        gcs_uri = parent.get(\"gcs_uri\"\
+          , \"\")\n        filename = parent.get(\"filename\", \"\")\n        cols\
+          \ = int(parent.get(\"columns\", 0))\n        rows = int(parent.get(\"rows\"\
+          , 0))\n        w = int(parent.get(\"width\", 0))\n        h = int(parent.get(\"\
+          height\", 0))\n        if not gcs_uri or cols <= 0 or rows <= 0 or w <=\
+          \ 0 or h <= 0:\n            continue\n\n        blob_path = gcs_uri.replace(f\"\
+          gs://{gcs_bucket_name}/\", \"\").lstrip(\"/\")\n        img_bytes = bucket.blob(blob_path).download_as_bytes()\n\
+          \n        eff_cols = min(cols, shard_cols)\n        eff_rows = min(rows,\
+          \ shard_rows)\n        cell_w = w / cols\n        cell_h = h / rows\n\n\
+          \        col_slices = []\n        c = 0\n        while c + eff_cols <= cols:\n\
+          \            col_slices.append((c, eff_cols))\n            c += eff_cols\n\
+          \        if cols - c >= min_remainder_cells:\n            col_slices.append((c,\
+          \ cols - c))\n\n        row_slices = []\n        r = 0\n        while r\
+          \ + eff_rows <= rows:\n            row_slices.append((r, eff_rows))\n  \
+          \          r += eff_rows\n        if rows - r >= min_remainder_cells:\n\
+          \            row_slices.append((r, rows - r))\n\n        stem, ext = os.path.splitext(filename)\n\
+          \        stem = re.sub(r\"\\.\\d+[xX]\\d+$\", \"\", stem)\n        ext =\
+          \ ext or \".jpg\"\n\n        with Image.open(BytesIO(img_bytes)) as img:\n\
+          \            for start_r, s_rows in row_slices:\n                for start_c,\
+          \ s_cols in col_slices:\n                    x_min = max(0, min(w, round(start_c\
+          \ * cell_w)))\n                    y_min = max(0, min(h, round(start_r *\
+          \ cell_h)))\n                    x_max = max(x_min, min(w, round((start_c\
+          \ + s_cols) * cell_w)))\n                    y_max = max(y_min, min(h, round((start_r\
+          \ + s_rows) * cell_h)))\n                    if x_max <= x_min or y_max\
+          \ <= y_min:\n                        continue\n\n                    shard_img\
+          \ = img.crop((x_min, y_min, x_max, y_max))\n                    if ext.lower()\
+          \ in (\".jpg\", \".jpeg\") and shard_img.mode not in (\"RGB\", \"L\"):\n\
+          \                        shard_img = shard_img.convert(\"RGB\")\n\n    \
+          \                buf = BytesIO()\n                    fmt = \"PNG\" if ext.lower()\
+          \ == \".png\" else \"JPEG\"\n                    shard_img.save(buf, format=fmt)\n\
+          \                    shard_bytes = buf.getvalue()\n                    shard_uid\
+          \ = hashlib.sha1(shard_bytes).hexdigest()\n\n                    shard_name\
+          \ = f\"{stem}.{x_min}_{y_min}.{s_cols}x{s_rows}{ext}\"\n               \
+          \     shard_blob_path = f\"{prefix}/shards/{shard_name}\"\n            \
+          \        shard_gcs_uri = f\"gs://{gcs_bucket_name}/{shard_blob_path}\"\n\
+          \                    mime = \"image/png\" if fmt == \"PNG\" else \"image/jpeg\"\
+          \n                    bucket.blob(shard_blob_path).upload_from_string(shard_bytes,\
+          \ content_type=mime)\n\n                    sw, sh = shard_img.size\n  \
+          \                  scw = sw / s_cols\n                    sch = sh / s_rows\n\
+          \                    bboxes = []\n                    if s_cols > 2 and\
+          \ s_rows > 2:\n                        for sr in range(1, s_rows - 1):\n\
+          \                            by1 = max(0.0, (sr * sch - 1) / sh)\n     \
+          \                       by2 = min(1.0, ((sr + 1) * sch + 1) / sh)\n    \
+          \                        for sc in range(1, s_cols - 1):\n             \
+          \                   bx1 = max(0.0, (sc * scw - 1) / sw)\n              \
+          \                  bx2 = min(1.0, ((sc + 1) * scw + 1) / sw)\n         \
+          \                       bboxes.append(\n                               \
+          \     {\n                                        \"xMin\": bx1,\n      \
+          \                                  \"xMax\": bx2,\n                    \
+          \                    \"yMin\": by1,\n                                  \
+          \      \"yMax\": by2,\n                                        \"displayName\"\
+          : \"cell\",\n                                    }\n                   \
+          \             )\n\n                    shard_doc = {\n                 \
+          \       \"uid\": shard_uid,\n                        \"rid\": parent.get(\"\
+          rid\", \"\"),\n                        \"title\": parent.get(\"title\",\
+          \ \"\"),\n                        \"url\": parent.get(\"url\", \"\"),\n\
+          \                        \"gcs_uri\": shard_gcs_uri,\n                 \
+          \       \"filename\": shard_name,\n                        \"width\": sw,\n\
+          \                        \"height\": sh,\n                        \"columns\"\
+          : s_cols,\n                        \"rows\": s_rows,\n                 \
+          \       \"cell_width\": int(round(scw)),\n                        \"cell_height\"\
+          : int(round(sch)),\n                        \"cell_offset_x\": 0,\n    \
+          \                    \"cell_offset_y\": 0,\n                        \"vtt\"\
+          : {\n                            \"cellsOffsetX\": 0,\n                \
+          \            \"cellsOffsetY\": 0,\n                            \"cellOffsetX\"\
+          : 0,\n                            \"cellOffsetY\": 0,\n                \
+          \            \"imageWidth\": sw,\n                            \"imageHeight\"\
+          : sh,\n                            \"cellWidth\": int(round(scw)),\n   \
+          \                         \"cellHeight\": int(round(sch)),\n           \
+          \             },\n                        \"bboxes\": bboxes,\n        \
+          \                \"is_shard\": True,\n                        \"parent_uid\"\
+          : parent_uid,\n                        \"needs_sharding\": False,\n    \
+          \                    \"is_usable\": True,\n                        \"source\"\
+          : \"TrainingData\",\n                    }\n                    collection_ref.document(shard_uid).set(shard_doc)\n\
+          \                    shards_created += 1\n\n        collection_ref.document(parent_uid).update({\"\
+          needs_sharding\": False})\n\n    return shards_created\n\n"
+        image: python:3.11
+    exec-stage-images-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - stage_images_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'google-cloud-firestore>=2.16.0'\
+          \ 'google-cloud-storage>=2.16.0' 'pandas>=2.2.0' 'requests>=2.31.0'  &&\
+          \  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.18.3'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef stage_images_op(\n    project_id: str,\n    gcs_bucket_name:\
+          \ str,\n    gcs_prefix_name: str,\n    collection_name: str,\n    csv_input_file:\
+          \ str,\n) -> NamedTuple(\n    \"StageOutputs\",\n    [\n        (\"batch_predict_file_uri\"\
+          , str),\n        (\"posts_csv_file\", str),\n        (\"new_images_count\"\
+          , int),\n    ],\n):\n    \"\"\"Downloads new Reddit map images, deduplicates\
+          \ via SHA-1 against Firestore, and stages to GCS.\"\"\"\n    from datetime\
+          \ import datetime, timezone\n    import hashlib\n    from io import BytesIO\n\
+          \    import json\n    import os\n    import re\n\n    import pandas as pd\n\
+          \    import requests\n    from google.cloud import firestore, storage\n\n\
+          \    def make_safe_filename(title: str, url: str) -> str:\n        dims_match\
+          \ = re.findall(r\"\\d+[xX]\\d+\", title)\n        if not dims_match:\n \
+          \           return \"\"\n        cols, rows = re.split(r\"[xX]\", dims_match[0])\n\
+          \        words = re.findall(r\"[a-zA-Z0-9]+\", title.lower())[:6]\n    \
+          \    stem = \"_\".join(words) or \"map\"\n        ext = os.path.splitext(url.split(\"\
+          ?\")[0])[1].lower()\n        if ext not in (\".jpg\", \".jpeg\", \".png\"\
+          ):\n            ext = \".jpg\"\n        return f\"{stem}.{cols}x{rows}{ext}\"\
+          \n\n    storage_client = storage.Client(project=project_id)\n    bucket\
+          \ = storage_client.bucket(gcs_bucket_name)\n    firestore_client = firestore.Client(project=project_id)\n\
+          \    collection_ref = firestore_client.collection(collection_name)\n\n \
+          \   csv_bytes = bucket.blob(csv_input_file).download_as_bytes()\n    jpg_df\
+          \ = pd.read_csv(BytesIO(csv_bytes))\n\n    prefix = gcs_prefix_name.strip(\"\
+          /\")\n    batch_inputs = []\n    staged_rows = []\n    seen_hashes = set()\n\
+          \n    for _, row in jpg_df.iterrows():\n        url = str(row.get(\"URL\"\
+          , \"\"))\n        title = str(row.get(\"Title\", \"\"))\n        try:\n\
+          \            resp = requests.get(url, timeout=30)\n            if resp.status_code\
+          \ != 200 or not resp.content:\n                continue\n        except\
+          \ requests.RequestException:\n            continue\n\n        content =\
+          \ resp.content\n        uid = hashlib.sha1(content).hexdigest()\n      \
+          \  if uid in seen_hashes:\n            continue\n        if collection_ref.document(uid).get().exists:\n\
+          \            continue\n        seen_hashes.add(uid)\n\n        file_name\
+          \ = make_safe_filename(title, url)\n        if not file_name:\n        \
+          \    continue\n\n        mime = \"image/png\" if file_name.endswith(\".png\"\
+          ) else \"image/jpeg\"\n        blob_name = f\"{prefix}/{file_name}\"\n \
+          \       img_gcs_uri = f\"gs://{gcs_bucket_name}/{blob_name}\"\n\n      \
+          \  bucket.blob(blob_name).upload_from_string(content, content_type=mime)\n\
+          \n        row_dict = row.to_dict()\n        row_dict[\"URI\"] = img_gcs_uri\n\
+          \        row_dict[\"UID\"] = uid\n        row_dict[\"Filename\"] = file_name\n\
+          \        staged_rows.append(row_dict)\n        batch_inputs.append({\"content\"\
+          : img_gcs_uri, \"mimeType\": mime})\n\n    staged_df = pd.DataFrame(staged_rows)\n\
+          \    bucket.blob(csv_input_file).upload_from_string(\n        staged_df.to_csv(index=False),\
+          \ content_type=\"text/csv\"\n    )\n\n    timestamp = datetime.now(timezone.utc).strftime(\"\
+          %Y%m%d%H%M%S\")\n    bpi_blob_path = f\"{prefix}/_batch_prediction_input_{timestamp}.jsonl\"\
+          \n    bpi_text = \"\\n\".join(json.dumps(item) for item in batch_inputs)\n\
+          \    bucket.blob(bpi_blob_path).upload_from_string(bpi_text, content_type=\"\
+          application/jsonl\")\n\n    return (f\"gs://{gcs_bucket_name}/{bpi_blob_path}\"\
+          , csv_input_file, len(batch_inputs))\n\n"
+        image: python:3.11
+pipelineInfo:
+  description: Scrapes battlemaps from Reddit, validates gridlines via batch prediction,
+    stores metadata in Firestore, and shards large maps.
+  name: fantasy-maps-ingest-pipeline
+root:
+  dag:
+    tasks:
+      batch-predict-op:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-batch-predict-op
+        dependentTasks:
+        - stage-images-op
+        inputs:
+          parameters:
+            gcs_input_file:
+              taskOutputParameter:
+                outputParameterKey: batch_predict_file_uri
+                producerTask: stage-images-op
+            gcs_output_dir:
+              componentInputParameter: gcs_bp_output
+            job_display_name:
+              runtimeValue:
+                constant: fantasy-maps-validate-scraped
+            location:
+              componentInputParameter: location
+            model_resource_name:
+              componentInputParameter: model_resource_name
+            new_images_count:
+              taskOutputParameter:
+                outputParameterKey: new_images_count
+                producerTask: stage-images-op
+            project_id:
+              componentInputParameter: project_id
+        taskInfo:
+          name: batch-predict-op
+      ingest-to-firestore-op:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-ingest-to-firestore-op
+        dependentTasks:
+        - batch-predict-op
+        - stage-images-op
+        inputs:
+          parameters:
+            batch_prediction_uri:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: batch-predict-op
+            collection_name:
+              componentInputParameter: collection_name
+            csv_input_file:
+              taskOutputParameter:
+                outputParameterKey: posts_csv_file
+                producerTask: stage-images-op
+            gcs_bucket_name:
+              componentInputParameter: gcs_bucket
+            percentage:
+              componentInputParameter: percentage
+            project_id:
+              componentInputParameter: project_id
+            threshold:
+              componentInputParameter: threshold
+        taskInfo:
+          name: ingest-to-firestore-op
+      scrape-reddit-op:
+        cachingOptions: {}
+        componentRef:
+          name: comp-scrape-reddit-op
+        inputs:
+          parameters:
+            gcs_bucket_name:
+              componentInputParameter: gcs_bucket
+            gcs_prefix_name:
+              componentInputParameter: gcs_prefix
+            limit:
+              componentInputParameter: limit
+            project_id:
+              componentInputParameter: project_id
+            secret_name:
+              componentInputParameter: secret_name
+            subreddit_name:
+              componentInputParameter: subreddit_name
+        taskInfo:
+          name: scrape-reddit-op
+      shard-large-maps-op:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-shard-large-maps-op
+        dependentTasks:
+        - ingest-to-firestore-op
+        inputs:
+          parameters:
+            collection_name:
+              componentInputParameter: collection_name
+            gcs_bucket_name:
+              componentInputParameter: gcs_bucket
+            gcs_prefix_name:
+              componentInputParameter: gcs_prefix
+            project_id:
+              componentInputParameter: project_id
+            shard_cols:
+              componentInputParameter: shard_cols
+            shard_rows:
+              componentInputParameter: shard_rows
+        taskInfo:
+          name: shard-large-maps-op
+      stage-images-op:
+        cachingOptions: {}
+        componentRef:
+          name: comp-stage-images-op
+        dependentTasks:
+        - scrape-reddit-op
+        inputs:
+          parameters:
+            collection_name:
+              componentInputParameter: collection_name
+            csv_input_file:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: scrape-reddit-op
+            gcs_bucket_name:
+              componentInputParameter: gcs_bucket
+            gcs_prefix_name:
+              componentInputParameter: gcs_prefix
+            project_id:
+              componentInputParameter: project_id
+        taskInfo:
+          name: stage-images-op
+  inputDefinitions:
+    parameters:
+      collection_name:
+        defaultValue: FantasyMaps
+        isOptional: true
+        parameterType: STRING
+      gcs_bp_output:
+        defaultValue: gs://fantasy-maps/BatchPredictionOutput
+        isOptional: true
+        parameterType: STRING
+      gcs_bucket:
+        defaultValue: fantasy-maps
+        isOptional: true
+        parameterType: STRING
+      gcs_prefix:
+        defaultValue: ScrapedData
+        isOptional: true
+        parameterType: STRING
+      limit:
+        defaultValue: 100.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      location:
+        defaultValue: us-central1
+        isOptional: true
+        parameterType: STRING
+      model_resource_name:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+      percentage:
+        defaultValue: 0.1
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+      project_id:
+        parameterType: STRING
+      secret_name:
+        defaultValue: reddit-api-key
+        isOptional: true
+        parameterType: STRING
+      shard_cols:
+        defaultValue: 20.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      shard_rows:
+        defaultValue: 20.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      subreddit_name:
+        defaultValue: battlemaps
+        isOptional: true
+        parameterType: STRING
+      threshold:
+        defaultValue: 0.3
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.3

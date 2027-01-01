@@ -51,6 +51,14 @@ Our next step is to create an exportable version of this model to incorporate
 into a library. We need more training data to create a high-quality, exportable
 model.
 
+## Project Structure
+
+- [`offline_trainer/`](offline_trainer/README.md): Apple Silicon (MPS / CPU, no CUDA required) training, evaluation, ONNX export, and local HTTP inference server powered by Hugging Face Transformers (`RT-DETR` / `DETR`).
+- [`vertex_ai/`](vertex_ai/): Modern KFP v2 + GCPC v2 Vertex AI ingest/sharding and training/deployment pipelines plus online prediction utilities (compiled specs in `artifacts/`).
+- [`notebooks/final/`](notebooks/final/): Updated end-to-end Vertex AI & Firestore notebooks.
+- [`notebooks/huggingface/od_training.ipynb`](notebooks/huggingface/od_training.ipynb): Apple Silicon MPS training notebook backed by `offline_trainer/`.
+- [`images/`](images/): Sample gridded battlemap dataset.
+
 
 
 
